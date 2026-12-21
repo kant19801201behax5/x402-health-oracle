@@ -177,7 +177,7 @@ eBPF XDP program on `eth0` (generic mode; checked on the server 21 Dec 2026) dro
 
 ### LSM Agent Guard (live: guards the Arbitrum registry publisher)
 
-BPF LSM program (kernel boot `lsm=landlock,lockdown,yama,integrity,apparmor,bpf`). Sandboxes the service named in `LSM_SERVICE` — currently `phoenix-arb-publisher`, which keeps publishing on-chain under the guard (verified by an on-chain publish):
+BPF LSM program (active kernel LSM list, checked 21 Dec 2026: `lockdown,capability,landlock,yama,apparmor,bpf`). Sandboxes the service named in `LSM_SERVICE` — currently `phoenix-arb-publisher`, which keeps publishing on-chain under the guard (verified by an on-chain publish):
 - **Block execve** — agent can't spawn child processes
 - **Restrict connect** — only ports 53 (DNS), 443 (HTTPS), 8545 and 7777 (RPC)
 
