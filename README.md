@@ -51,7 +51,7 @@ Agent ──────────────┼── Olas Mech (DeFi/arbitr
                     ├── BLAKE3+Ed25519 integrity signing
                     ├── Isolation Forest anomaly scoring
                     ├── Surge pricing daemon (3-tier: $0.01/$0.03/$0.10)
-                    └── eBPF XDP enforcement (prog 6293, live)
+                    └── eBPF XDP enforcement (live)
 ```
 
 ## Distribution Channels
@@ -114,9 +114,11 @@ curl https://rtt.phoenix-ai.work/api/health
 | `/api/v1/health` | Full health snapshot (all 12 chains) |
 | `/api/v1/safe` | **Live** boolean safety verdict + reason, P99, revert ratio |
 | `/api/v1/chains/{chain}` | Single-chain telemetry |
-| `/api/v1/classify` | Agent classification: HUMAN/LEGIT_AGENT/MALICIOUS_BOT (behavioral timing, not NIC fingerprinting) |
+| `/api/v1/classify` | Agent classification: HUMAN/LEGIT_AGENT/MALICIOUS_BOT/SYBIL/UNKNOWN (behavioral timing, not NIC fingerprinting) |
 | `/api/v1/correlation` | 12×12 cross-chain Pearson R_xy matrix + Frobenius anomaly score |
 | `/api/v1/health-proof` | HMAC-SHA256 integrity commitment + eBPF status (not ZK — requires shared key) |
+
+Two stream passes give access to the live WebSocket stream (x402, Base or Arbitrum One, no refunds): `GET /api/v1/stream-pass-day` — $0.99 for 1 day, 2 sessions; `GET /api/v1/stream-pass` — $30 for 30 days, 5 sessions.
 
 ### Free Endpoints (no payment required)
 
@@ -160,7 +162,7 @@ class rests on headers and request rate until enough history accumulates (measur
 | **x402 Gateway** | `gateway/x402_gateway.py` | FastAPI payment gateway — CDP (Base, Polygon, Arbitrum) + Blocky402 (Hedera testnet) |
 | **Multi-Chain Probe** | `probe/multi_chain_probe.py` | 12-chain RPC poller (eth_blockNumber every 2s) |
 | **WSS Distributor** | `probe/wss_distributor.py` | WebSocket broadcast with BLAKE3+Ed25519 integrity signing |
-| **Silicon DNA** | `gateway/server.ts` | 14-layer caller classification (L0–L13: HUMAN / LEGIT_AGENT / MALICIOUS_BOT / SYBIL): request-timing entropy, Spearman ρ, CV, header consistency (Frankenstein), Argon2id PoW, ML-KEM-768 session, Sybil cohort, session continuity |
+| **Silicon DNA** | `gateway/server.ts` | 14-layer caller classification (L0–L13: HUMAN / LEGIT_AGENT / MALICIOUS_BOT / SYBIL / UNKNOWN): request-timing entropy, Spearman ρ, CV, header consistency (Frankenstein), Argon2id PoW, ML-KEM-768 session, Sybil cohort, session continuity |
 | **XDP Threat Filter** | `ebpf/xdp_threat_filter.c` | Kernel-speed packet drop for banned IPs |
 | **LSM Agent Guard** | `ebpf/lsm_agent_guard.c` | Syscall-level sandbox: block execve, restrict network |
 | **MCP Server** | `mcp-server/` | Model Context Protocol server for AI agent discovery |
@@ -171,14 +173,13 @@ class rests on headers and request rate until enough history accumulates (measur
 
 ### XDP Threat Filter (LIVE since Aug 28, 2026)
 
-eBPF XDP program (`prog id 6293`) on `eth0` drops malicious packets before the TCP stack (run time of the XDP program: 927 ns per packet on average (measured 8 Oct 2026 with the kernel's BPF run counters, generic mode on virtio_net)). Silicon DNA's 14-layer bot detection feeds the BPF map every 5 seconds.
+eBPF XDP program on `eth0` (generic mode; checked on the server 21 Dec 2026) drops malicious packets before the TCP stack (run time of the XDP program: 927 ns per packet on average (measured 8 Oct 2026 with the kernel's BPF run counters, generic mode on virtio_net)). Silicon DNA's 14-layer bot detection feeds the BPF map every 5 seconds.
 
 ### LSM Agent Guard (live: guards the Arbitrum registry publisher)
 
-BPF LSM program (kernel boot `lsm=landlock,lockdown,yama,integrity,apparmor,bpf`). Sandboxes the service named in `LSM_TARGET_SERVICE` — currently `phoenix-arb-publisher`, which keeps publishing on-chain under the guard (verified by an on-chain publish):
+BPF LSM program (kernel boot `lsm=landlock,lockdown,yama,integrity,apparmor,bpf`). Sandboxes the service named in `LSM_SERVICE` — currently `phoenix-arb-publisher`, which keeps publishing on-chain under the guard (verified by an on-chain publish):
 - **Block execve** — agent can't spawn child processes
 - **Restrict connect** — only ports 53 (DNS), 443 (HTTPS), 8545 and 7777 (RPC)
-- **File access** — limited to agent's working directory
 
 ## MCP Server (AI Agent Discovery)
 
@@ -258,7 +259,7 @@ curl localhost:3002/                  # → service info
 
 ## Security Stack
 
-- **eBPF XDP** — kernel-speed threat response (live, prog 6293)
+- **eBPF XDP** — kernel-speed threat response (live)
 - **eBPF LSM** — per-agent syscall sandbox (3 LSM programs; attach target configurable)
 - **ML-KEM-768** (NIST FIPS 203) post-quantum key exchange
 - **BLAKE3 + Ed25519** integrity signing on all telemetry
@@ -278,7 +279,7 @@ External (non-owner) x402 settlements, 10 Oct - 4 Nov 2026: **25 payments of 0.0
 
 ## Continuity
 
-This project extends 6+ months of production work (since March 2026). Server uptime 170+ days. 14 production services on DigitalOcean. See [CONTINUITY_PROOF.md](CONTINUITY_PROOF.md).
+This project extends 6+ months of production work (since March 2026). 14 production services on DigitalOcean (checked 21 Dec 2026). See [CONTINUITY_PROOF.md](CONTINUITY_PROOF.md).
 
 ## Paper
 
