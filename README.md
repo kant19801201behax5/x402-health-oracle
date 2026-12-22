@@ -1,6 +1,6 @@
 # x402 Health Oracle
 
-**Execution oracle for AI agents: tells you — before you sign — whether your transaction or payment will land on time, or be delayed, stalled or reverted. 12 chains, measured every 2 s (HTTP RPC probes + kernel-level eBPF RTT). Every answer is signed and backed by L1/L2/L3 evidence records. Pay per call via x402 (Base, Polygon, Arbitrum USDC).**
+**Execution oracle for AI agents: tells you — before you sign — whether it is safe to send now. It measures 12 chains every ~2 seconds (10 in service on 2026-11-11; live count: `chains_in_service` in `/v1/health`) with HTTP RPC probes — latency, halted or stalled sequencer — and returns a signed safe/unsafe verdict with a reason code, backed by L1/L2/L3 evidence records. For Base and Arbitrum the verdict also takes the share of failed transactions into account. Kernel-level eBPF round-trip times are recorded in the signed feed but are not part of the verdict. It makes no lead-time claim. Pay per call via x402: USDC on Base; Arbitrum One is accepted as well.**
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/kant19801201behax5-x402-health-oracle-15gkks?v=a6c94fc486140ad5acc5f2fdbd051806&variant=verified)](https://m8ven.ai/mcp/kant19801201behax5-x402-health-oracle-15gkks)
 
@@ -14,9 +14,9 @@ Live: `https://rtt.phoenix-ai.work` | npm: [`phoenix-mcp-server`](https://www.np
 
 AI agents making autonomous on-chain transactions have no way to check network health before committing funds. 64% of DeFi protocols don't verify sequencer health. In June 2026 Base stopped producing blocks for 116 minutes (25 June) and again for 20 minutes the next day; L2Beat showed just under $11 billion of value secured on it ([Cointelegraph](https://cointelegraph.com/news/base-post-mortem-reveals-sequencer-bug-behind-back-to-back-outages)).
 
-Existing solutions (Chainlink L2 Sequencer Feed) give binary up/down with 30-second OCR updates. Agents need nanosecond-precision RTT, revert ratios, and stall detection — **before** signing a transaction.
+Existing solutions (Chainlink L2 Sequencer Feed) give binary up/down with 30-second OCR updates. Agents need the current state of the network — latency, halts and the share of failed transactions — **before** signing a transaction.
 
-**What you actually buy:** network delay is visible here *before* it hits you. If a sequencer is stalling or RPC latency is spiking, your swap, bridge or x402 payment will arrive late — or not at all. Phoenix measures that delay right now and answers *act now / wait / route elsewhere*.
+**What you actually buy:** the state of the network right now. If a sequencer is stalling or RPC latency is spiking, your swap, bridge or x402 payment can arrive late — or not at all. Phoenix measures that state at the moment you ask and answers *act now / wait / route elsewhere*. It makes no lead-time claim.
 
 **Measured by Phoenix (independently confirmed from public-RPC block receipts):**
 - **Base, Oct 1 2026, 08:06–08:13 UTC** — 7× the usual traffic; **26 % of transactions failed** (up to 70 % in some blocks), ~$68 of fees burned on failed transactions in 7 minutes (calm hour: 6 %). An agent sending then had 4× the risk — and its RPC node said nothing.
@@ -138,7 +138,7 @@ Two stream passes give access to the live WebSocket stream (x402, Base or Arbitr
 - A publisher writes the live verdict on-chain **every 5 minutes** (more than 10,000 updates by 4 Nov 2026): Base p99 latency, revert ratio (bps), risk level (SAFE / ELEVATED / HIGH / STALL), timestamp, Base block number.
 - Smart contracts read it directly: `isSafe()`, `riskLabel()`, `latest()`, `updateCount()`; event `SnapshotPublished`.
 - Access control: only the owner or the designated oracle address may publish (`setOracle`, `transferOwnership`).
-- The publisher runs inside a BPF LSM kernel sandbox (no new executables; outbound only to DNS / HTTPS / RPC ports).
+- The publisher's own process runs under a BPF LSM guard: it cannot start a new program (denied by process ID; a child created by fork is not covered), and its outgoing connections are limited to ports 53, 443, 7777 and 8545.
 - The contract is chain-agnostic Solidity — deployable to any EVM chain; a Casper oracle contract exists as well.
 
 ## Caller label and agent passport
@@ -159,7 +159,7 @@ class rests on headers and request rate until enough history accumulates (measur
 
 | Component | File | Description |
 |-----------|------|-------------|
-| **x402 Gateway** | `gateway/x402_gateway.py` | FastAPI payment gateway — CDP (Base, Polygon, Arbitrum) + Blocky402 (Hedera testnet) |
+| **x402 Gateway** | `gateway/x402_gateway.py` | FastAPI payment gateway — CDP (USDC on Base; Arbitrum One also accepted; Polygon is offered in the 402, no settled payment yet) + Blocky402 (Hedera testnet, off in production) |
 | **Multi-Chain Probe** | `probe/multi_chain_probe.py` | 12-chain RPC poller (eth_blockNumber every 2s) |
 | **WSS Distributor** | `probe/wss_distributor.py` | WebSocket broadcast with BLAKE3+Ed25519 integrity signing |
 | **Silicon DNA** | `gateway/server.ts` | 14-layer caller classification (L0–L13: HUMAN / LEGIT_AGENT / MALICIOUS_BOT / SYBIL / UNKNOWN): request-timing entropy, Spearman ρ, CV, header consistency (Frankenstein), Argon2id PoW, ML-KEM-768 session, Sybil cohort, session continuity |
@@ -178,8 +178,12 @@ eBPF XDP program on `eth0` (generic mode; checked on the server 21 Dec 2026) dro
 ### LSM Agent Guard (live: guards the Arbitrum registry publisher)
 
 BPF LSM program (active kernel LSM list, checked 21 Dec 2026: `lockdown,capability,landlock,yama,apparmor,bpf`). Sandboxes the service named in `LSM_SERVICE` — currently `phoenix-arb-publisher`, which keeps publishing on-chain under the guard (verified by an on-chain publish):
-- **Block execve** — agent can't spawn child processes
+- **Block execve** — the guarded process cannot start a new program. The rule works by process ID for the publisher, so a child process created by fork is not covered
 - **Restrict connect** — only ports 53 (DNS), 443 (HTTPS), 8545 and 7777 (RPC)
+- **File hook** — passes everything: there is no file-access restriction
+- The x402 gateway service is under the same guard for execve (children included; the start by systemd is allowed); its outgoing connections are recorded, not restricted. Other services are not under this guard.
+- Limits: the guard does not stop malicious code loaded inside the guarded process itself, and gives no guarantee if root is compromised.
+- Difference between production and the copy in this repository: in production the connect rule also allows port 53 (DNS); the copy of the loader here lists only 443, 8545 and 7777 (`ebpf/lsm_loader.py`), and the header comment of `ebpf/lsm_agent_guard.c` still says only 443 and 8545.
 
 ## MCP Server (AI Agent Discovery)
 
@@ -260,8 +264,8 @@ curl localhost:3002/                  # → service info
 ## Security Stack
 
 - **eBPF XDP** — kernel-speed threat response (live)
-- **eBPF LSM** — per-agent syscall sandbox (3 LSM programs; attach target configurable)
-- **ML-KEM-768** (NIST FIPS 203) post-quantum key exchange
+- **eBPF LSM** — a BPF LSM guard (3 programs: execve denied, outgoing connections limited, file hook passes everything; attach target configurable)
+- **ML-KEM-768** (NIST FIPS 203) post-quantum key exchange. The production server also asks the client for a key confirmation (handshake v2, since 22 Dec 2026): a client without a valid confirmation gets no session. The copy of `gateway/server.ts` in this repository is the snapshot of 5 Sep 2026 and still has the older handshake without it
 - **BLAKE3 + Ed25519** integrity signing on all telemetry
 - **14-layer bot detection** — CPU jitter, Spearman correlation, Argon2 PoW, Frankenstein headers, Sybil clustering, Privacy Pass
 - **Isolation Forest** anomaly scoring (offline-trained, edge inference; `anomaly_score` in every `PHOENIX_METRIC`)
